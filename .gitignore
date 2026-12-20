@@ -3,3 +3,9 @@
 # dependencies
 /models
 /venv
+
+# secrets and local artifacts
+.env
+**/.env
+__pycache__/
+*.pyc

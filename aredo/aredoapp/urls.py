@@ -32,5 +32,8 @@ urlpatterns = [
     path('admin/users/<uuid:id>/', AdminUserDetailView.as_view(), name='admin-user-detail'),
     path('admin/users/<uuid:id>/update/', AdminUserUpdateView.as_view(), name='admin-user-update'),
     path('admin/users/<uuid:user_id>/toggle-status/', toggle_user_status, name='admin-user-toggle-status'),
-    path('api/admin/dashboard/', AdminDashboardView.as_view(), name='admin-dashboard'),
+    # This file is already mounted under /api/, so this one resolved to /api/api/admin/dashboard/.
+    # The correct path is added; the old one stays so existing callers keep working.
+    path('admin/dashboard/', AdminDashboardView.as_view(), name='admin-dashboard'),
+    path('api/admin/dashboard/', AdminDashboardView.as_view(), name='admin-dashboard-legacy'),
 ]

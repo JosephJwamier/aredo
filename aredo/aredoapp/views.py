@@ -15,7 +15,12 @@ from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from django_filters import rest_framework as filters
 
 import logging
+import uuid
+from rest_framework.throttling import ScopedRateThrottle
+from .validators import validate_image_upload, is_pdf_content
 from .serializers import *
+
+logger = logging.getLogger(__name__)
 from rest_framework.views import APIView
 from rest_framework import generics
 
@@ -52,6 +57,34 @@ class CustomPageNumberPagination(PageNumberPagination):
             'previous': self.get_previous_link(),
             'results': data
         })
+
+
+GENERIC_SERVER_ERROR = 'حدث خطأ في الخادم. حاول مرة أخرى لاحقاً.'
+
+
+def error_response(message, exc):
+    """Error response for a caught exception, without leaking internals.
+
+    Expected errors keep their details and real status (validation 400, not
+    found 404, permission 403); anything else is logged with its traceback
+    and the client gets a generic message instead of str(exc), which could
+    expose SQL, file paths or settings.
+    """
+    from django.core.exceptions import ValidationError as DjangoValidationError
+    from rest_framework.exceptions import APIException
+    if isinstance(exc, APIException):
+        return Response({'success': False, 'message': message, 'errors': exc.detail},
+                        status=exc.status_code)
+    if isinstance(exc, Http404):
+        return Response({'success': False, 'message': message, 'errors': 'Not found.'},
+                        status=status.HTTP_404_NOT_FOUND)
+    if isinstance(exc, DjangoValidationError):
+        detail = exc.message_dict if hasattr(exc, 'error_dict') else exc.messages
+        return Response({'success': False, 'message': message, 'errors': detail},
+                        status=status.HTTP_400_BAD_REQUEST)
+    logger.exception(message)
+    return Response({'success': False, 'message': message, 'errors': GENERIC_SERVER_ERROR},
+                    status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 class IsSuperUserPermission(permissions.BasePermission):
@@ -139,20 +172,29 @@ def toggle_user_status(request, user_id):
 class RegisterView(generics.CreateAPIView):
     queryset = Users.objects.all()
     serializer_class = RegisterSerializer
+    permission_classes = [permissions.AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'register'
 
 
 # Logout endpoint
 class LogoutView(APIView):
-    permission_classes = [permissions.IsAuthenticated]
+    # The refresh token in the body is the credential: holding it is enough to
+    # revoke it. AllowAny lets the site revoke it even after the access token
+    # has expired (NextAuth calls this from its signOut event).
+    permission_classes = [permissions.AllowAny]
 
     def post(self, request):
-        try:
-            refresh_token = request.data["refresh"]
-            token = RefreshToken(refresh_token)
-            token.blacklist()  # blacklist the refresh token
-            return Response({"detail": "Logout successful"}, status=200)
-        except Exception as e:
-            return Response({"error": str(e)}, status=400)
+        # token.blacklist() needs 'rest_framework_simplejwt.token_blacklist' in
+        # INSTALLED_APPS (+ migrate). Without it every logout used to fail with 400.
+        from django.apps import apps
+        refresh_token = request.data.get("refresh")
+        if refresh_token and apps.is_installed('rest_framework_simplejwt.token_blacklist'):
+            try:
+                RefreshToken(refresh_token).blacklist()
+            except Exception:
+                logger.warning("Logout: could not blacklist refresh token", exc_info=True)
+        return Response({"detail": "Logout successful"}, status=200)
 
 
 class CustomErrorMixin:
@@ -361,11 +403,7 @@ class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
             }
             return Response(custom_response, status=status.HTTP_200_OK)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to retrieve universities',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to retrieve universities', e)
 
     @swagger_auto_schema(
         operation_description="Retrieve a specific university by ID"
@@ -381,11 +419,7 @@ class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
             }
             return Response(custom_response, status=status.HTTP_200_OK)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to retrieve university',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to retrieve university', e)
 
     @swagger_auto_schema(
         operation_description="Create a new university",
@@ -415,11 +449,7 @@ class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
             }
             return Response(custom_response, status=response.status_code)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to create university',
-                'errors': str(e)
-            }, status=status.HTTP_400_BAD_REQUEST)
+            return error_response('Failed to create university', e)
 
     @swagger_auto_schema(
         operation_description="Update an entire university record",
@@ -449,11 +479,7 @@ class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
             }
             return Response(custom_response, status=response.status_code)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to update university',
-                'errors': str(e)
-            }, status=status.HTTP_400_BAD_REQUEST)
+            return error_response('Failed to update university', e)
 
     @swagger_auto_schema(
         operation_description="Partially update a university record",
@@ -483,11 +509,7 @@ class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
             }
             return Response(custom_response, status=response.status_code)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to update university',
-                'errors': str(e)
-            }, status=status.HTTP_400_BAD_REQUEST)
+            return error_response('Failed to update university', e)
 
     @swagger_auto_schema(
         operation_description="Delete a university",
@@ -516,14 +538,12 @@ class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
             }
             return Response(custom_response, status=status.HTTP_200_OK)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to delete university',
-                'errors': str(e)
-            }, status=status.HTTP_400_BAD_REQUEST)
+            return error_response('Failed to delete university', e)
 
 class MyTokenObtainPairView(TokenObtainPairView):
     serializer_class = MyTokenObtainPairSerializer
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = 'login'
 
 
 # Form Kind Management Views
@@ -780,20 +800,21 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                     'field_requirements': self.get_form_kind_requirements(request.data.get('kind'))
                 }, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to create application',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to create application', e)
 
     def update(self, request, *args, **kwargs):
         """Handle PUT requests for full updates with enhanced validation"""
         try:
             instance = self.get_object()
 
-            # Check if the form is editable
-
-
+            # Students may not rewrite an application once it is submitted /
+            # approved (staff still use PUT to change the workflow status).
+            if not request.user.is_staff and not instance.is_editable:
+                return Response({
+                    'success': False,
+                    'message': 'This application form can no longer be edited.',
+                    'errors': {'form': ['Form is not editable']}
+                }, status=status.HTTP_403_FORBIDDEN)
 
             serializer = self.get_serializer(instance, data=request.data)
             if serializer.is_valid():
@@ -832,11 +853,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                     'field_requirements': self.get_form_kind_requirements(instance.kind.id if instance.kind else None)
                 }, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to update application',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to update application', e)
 
     def partial_update(self, request, *args, **kwargs):
         """Handle PATCH requests for partial updates with file support"""
@@ -910,11 +927,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                     'errors': serializer.errors
                 }, status=status.HTTP_400_BAD_REQUEST)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to update application',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to update application', e)
 
     def get_form_kind_requirements(self, kind_id):
         """Helper method to get field requirements for a specific form kind"""
@@ -1134,11 +1147,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
             }, status=status.HTTP_200_OK)
 
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to retrieve applications',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to retrieve applications', e)
 
     def retrieve(self, request, *args, **kwargs):
         """Retrieve single application"""
@@ -1151,11 +1160,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                 'data': serializer.data
             })
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to retrieve application',
-                'errors': str(e)
-            }, status=status.HTTP_404_NOT_FOUND)
+            return error_response('Failed to retrieve application', e)
 
     def destroy(self, request, *args, **kwargs):
         """Override destroy method to handle file cleanup with validation"""
@@ -1179,7 +1184,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                             if image.image and default_storage.exists(image.image.name):
                                 default_storage.delete(image.image.name)
                         except Exception as e:
-                            print(f"Error deleting image file: {str(e)}")
+                            logger.warning("Error deleting image file", exc_info=True)
 
                 # Delete the PDF file if it exists
                 if hasattr(instance, 'pdf') and instance.pdf:
@@ -1187,7 +1192,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                         if default_storage.exists(instance.pdf.name):
                             default_storage.delete(instance.pdf.name)
                     except Exception as e:
-                        print(f"Error deleting PDF file: {str(e)}")
+                        logger.warning("Error deleting PDF file", exc_info=True)
 
                 # Delete the form instance (this will cascade delete the image records)
                 instance.delete()
@@ -1198,11 +1203,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                 'data': None
             }, status=status.HTTP_200_OK)
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to delete application',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to delete application', e)
 
     def perform_create_with_response(self, serializer):
         """Save with current user and return the created instance"""
@@ -1227,19 +1228,19 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
         # Get file extension
         file_ext = os.path.splitext(original_filename)[1].lower()
 
-        # Create safe username (slug format)
-        safe_username = slugify(application.user.name)
-
         # Get form kind name
         form_kind = application.kind.name if application.kind else 'unknown'
 
         # Get current date
         current_date = datetime.now()
         date_str = current_date.strftime('%Y-%m-%d')
-        timestamp = current_date.strftime('%Y%m%d_%H%M%S_%f')[:17]  # Include microseconds for uniqueness
 
-        # Create structured path
-        custom_path = f"application_images/{form_kind}/{safe_username}/{date_str}/{image_type}_{timestamp}{file_ext}"
+        # Folder by user id (not the student's name) and a random file name:
+        # /media/ is public, and name + second-level timestamp was guessable.
+        custom_path = (
+            f"application_images/{form_kind}/{application.user.id}/{date_str}/"
+            f"{image_type}_{uuid.uuid4().hex}{file_ext}"
+        )
 
         return custom_path
 
@@ -1329,6 +1330,9 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                     except Exception as e:
                         errors.append(f"Invalid or corrupted image: {image_file.name}")
                         continue
+                elif file_ext == '.pdf' and not is_pdf_content(image_file):
+                    errors.append(f"Invalid PDF file: {image_file.name}")
+                    continue
 
                 # Generate custom path
                 custom_path = self.generate_image_path(
@@ -1357,12 +1361,10 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                 )
                 created_images.append(app_image)
 
-                print(f"File saved to: {saved_path}")
 
             except Exception as e:
-                error_msg = f"Error processing {image_file.name}: {str(e)}"
-                errors.append(error_msg)
-                print(f"Upload error: {error_msg}")
+                logger.exception("Upload error for %s", image_file.name)
+                errors.append(f"Could not process {image_file.name}")
 
         return created_images, errors
 
@@ -1442,11 +1444,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                     'data': response_serializer.data
                 }, status=status.HTTP_201_CREATED)
             except Exception as e:
-                return Response({
-                    'success': False,
-                    'message': 'Failed to create application',
-                    'errors': str(e)
-                }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+                return error_response('Failed to create application', e)
         else:
             return Response({
                 'success': False,
@@ -1521,11 +1519,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                 }
             })
         except Exception as e:
-            return Response({
-                'success': False,
-                'message': 'Failed to retrieve applications',
-                'errors': str(e)
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Failed to retrieve applications', e)
 
 
 # Admin Dashboard Views
@@ -1590,10 +1584,14 @@ class AdminDashboardView(APIView):
         for app in recent_applications:
             recent_data.append({
                 'id': str(app.id),
-                'user': getattr(app.user, 'username', 'Unknown'),
+                # Users has `name`, not `username`: this used to always say "Unknown"
+                'user': app.user.name if app.user else None,
+                'applicant': app.full_name,
                 'kind': app.kind.name,
+                'kind_display': app.kind.manager,
                 'university': app.university.name if app.university else None,
                 'status': app.status_display,
+                'payoff': app.payoff,
                 'date_applied': app.date_applied,
             })
 
@@ -1725,10 +1723,14 @@ class NewsViewSet(viewsets.ModelViewSet):
     pagination_class = NewsPagePagination
 
     def get_permissions(self):
-        """All GET actions without auth, POST/PUT/DELETE require auth"""
+        """Anyone can read news; only staff can create/update/delete.
+
+        Previously any logged-in student could publish, edit or delete news
+        on the public site (IsAuthenticated only).
+        """
         if self.action in ['list', 'retrieve', 'published_news', 'recent_news']:
             return []  # No permissions required for GET actions
-        return [IsAuthenticated()]  # Auth required for create/update/delete
+        return [IsStaffUser()]
 
     def get_serializer_class(self):
         """Return appropriate serializer based on action"""
@@ -1748,9 +1750,11 @@ class NewsViewSet(viewsets.ModelViewSet):
 
         for image_file in uploaded_files:
             try:
-                # Validate image size (10MB limit)
-                if image_file.size > 10 * 1024 * 1024:
-                    errors.append(f"Image too large (max 10MB): {image_file.name}")
+                # Extension allowlist + size + Pillow decode check
+                try:
+                    validate_image_upload(image_file)
+                except ValidationError as ve:
+                    errors.append(f"{image_file.name}: {'; '.join(str(d) for d in ve.detail)}")
                     continue
 
                 # Create filename with original name + datetime
@@ -1772,9 +1776,8 @@ class NewsViewSet(viewsets.ModelViewSet):
                 logger.info(f"Image uploaded: {new_filename}")
 
             except Exception as e:
-                error_msg = f"Error processing {image_file.name}: {str(e)}"
-                errors.append(error_msg)
-                logger.error(error_msg)
+                logger.exception("Error processing %s", image_file.name)
+                errors.append(f"Could not process {image_file.name}")
 
         return created_images, errors
 
@@ -1793,10 +1796,12 @@ class NewsViewSet(viewsets.ModelViewSet):
                         deleted_files.append(image.image.name)
                     image.delete()
                 except Exception as e:
-                    errors.append(f"Error deleting image {image.id}: {str(e)}")
+                    logger.exception("Error deleting image %s", image.id)
+                    errors.append(f"Could not delete image {image.id}")
 
         except Exception as e:
-            errors.append(f"Error during image deletion: {str(e)}")
+            logger.exception("Error during image deletion")
+            errors.append("Could not delete images")
 
         return deleted_files, errors
 
@@ -2171,7 +2176,4 @@ class NewsImageViewSet(viewsets.ModelViewSet):
             }, status=status.HTTP_200_OK)
 
         except Exception as e:
-            return Response({
-                'success': False,
-                'error': f'Error deleting image: {str(e)}'
-            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+            return error_response('Error deleting image', e)

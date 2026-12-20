@@ -5,6 +5,16 @@ from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from .models import Users
 from django.utils import timezone
 import re
+from .validators import (
+    validate_pdf_upload, normalize_iraqi_phone, is_valid_iraqi_mobile,
+)
+
+
+class PdfUploadValidationMixin:
+    """Check the uploaded `pdf` file is a real PDF (content, extension, size)."""
+
+    def validate_pdf(self, value):
+        return validate_pdf_upload(value)
 
 
 class AdminUserCreateSerializer(serializers.ModelSerializer):
@@ -76,10 +86,32 @@ class UserSerializer(serializers.ModelSerializer):
         fields = ['id', 'phone_number', 'name']
 
 class RegisterSerializer(serializers.ModelSerializer):
+    # Declared explicitly so raw input like "+964 770 123 4567" (longer than the
+    # model's 15 chars) reaches validate_phone_number and is normalized first.
+    # Uniqueness is checked there, on the normalized value.
+    phone_number = serializers.CharField(max_length=32)
+
     class Meta:
         model = Users
         fields = ['phone_number', 'name', 'password']
         extra_kwargs = {'password': {'write_only': True}}
+
+    def validate_phone_number(self, value):
+        # Store one canonical form (07XXXXXXXXX) so +9647…, 009647… and
+        # Arabic-digit input cannot create a second account for one number.
+        phone = normalize_iraqi_phone(value)
+        if not is_valid_iraqi_mobile(phone):
+            raise serializers.ValidationError('رقم الهاتف يجب أن يبدأ بـ 07 ويتكون من 11 رقماً.')
+        if Users.objects.filter(phone_number=phone).exists():
+            raise serializers.ValidationError('هذا الرقم مسجّل مسبقاً.')
+        return phone
+
+    def validate_password(self, value):
+        # Apply AUTH_PASSWORD_VALIDATORS (min length 8, not common, not all digits).
+        # Previously any password, even "1", was accepted at signup.
+        from django.contrib.auth.password_validation import validate_password
+        validate_password(value)
+        return value
 
     def create(self, validated_data):
         user = Users.objects.create_user(
@@ -92,6 +124,12 @@ class RegisterSerializer(serializers.ModelSerializer):
 
 class MyTokenObtainPairSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
+        # Accept +964 / Arabic-digit input at login too. Older accounts may be
+        # stored in another format, so only switch when the canonical form exists.
+        raw = attrs.get(self.username_field)
+        normalized = normalize_iraqi_phone(raw)
+        if normalized and normalized != raw and Users.objects.filter(phone_number=normalized).exists():
+            attrs[self.username_field] = normalized
         data = super().validate(attrs)
 
         # Add custom user fields (excluding password)
@@ -114,7 +152,7 @@ class CountrySerializer(serializers.ModelSerializer):
         fields = '__all__'
 
 
-class UniversitySerializer(serializers.ModelSerializer):
+class UniversitySerializer(PdfUploadValidationMixin, serializers.ModelSerializer):
     country = serializers.PrimaryKeyRelatedField(queryset=Country.objects.all())
     country_name = serializers.CharField(source='country.name', read_only=True)
     pdf = serializers.FileField(required=False, allow_null=True)
@@ -386,7 +424,7 @@ class DynamicFormValidationMixin:
             'grad_univerBach': kind.grad_univerBach,
             'grad_univermaster': kind.grad_univermaster,
             'traker': kind.traker,
-            'employee': kind.empolyee,
+            'employee': kind.employee,
             'pdf': kind.pdf,
             'address': kind.address,
             'nearestPoint': kind.nearestPoint,
@@ -486,12 +524,14 @@ class DynamicFormValidationMixin:
 
         return errors
 
-class ApplicationFormSerializer(DynamicFormValidationMixin, serializers.ModelSerializer):
+class ApplicationFormSerializer(PdfUploadValidationMixin, DynamicFormValidationMixin, serializers.ModelSerializer):
     """Enhanced ApplicationForm serializer with dynamic validation and field filtering"""
 
     kind_display = serializers.CharField(source='kind.manager', read_only=True)
     kind_description = serializers.CharField(source='kind.description', read_only=True)
     kind_name = serializers.CharField(source='kind.name', read_only=True)
+    # The frontend already expects this (Form.university_name); it was never sent.
+    university_name = serializers.CharField(source='university.name', read_only=True, allow_null=True)
     status_display = serializers.CharField(read_only=True)
     completion_percentage = serializers.SerializerMethodField()
     is_editable = serializers.BooleanField(read_only=True)
@@ -632,7 +672,7 @@ class ApplicationFormSerializer(DynamicFormValidationMixin, serializers.ModelSer
 
         return attrs
 
-class ApplicationFormPartialSerializer(DynamicFormValidationMixin, serializers.ModelSerializer):
+class ApplicationFormPartialSerializer(PdfUploadValidationMixin, DynamicFormValidationMixin, serializers.ModelSerializer):
     """Serializer for partial updates with conditional validation and field filtering"""
 
     class Meta:
@@ -643,8 +683,19 @@ class ApplicationFormPartialSerializer(DynamicFormValidationMixin, serializers.M
             'user', 'date_applied', 'created_at', 'updated_at'
         ]
 
+    # Workflow fields only staff may change. Without this check a student could
+    # PATCH their own application to approved/accepted/payoff=true.
+    STAFF_ONLY_STATUS_FIELDS = ('touch', 'submitted', 'approved', 'accepted', 'received', 'payoff')
+
     def to_internal_value(self, data):
         """Override to filter out unrequired fields before validation"""
+        if not self.is_admin_user():
+            forbidden = [f for f in self.STAFF_ONLY_STATUS_FIELDS if f in data]
+            if forbidden:
+                raise serializers.ValidationError(
+                    {f: "Only staff can change the application status." for f in forbidden}
+                )
+
         # Get the form kind from instance (partial updates always have an instance)
         kind = None
         if self.instance and self.instance.kind:

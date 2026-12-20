@@ -50,8 +50,6 @@ class Country(models.Model):
         return self.name
 
 
-
-
 class University(models.Model):
     UNIVERSITY_TYPES = [
         ('public', 'Public'),
@@ -86,8 +84,6 @@ class University(models.Model):
         verbose_name_plural = 'Universities'
     def __str__(self):
         return f"{self.name} - {self.country.name}"
-
-
 
 
 class FormKind(models.Model):
@@ -659,7 +655,8 @@ class ApplicationForm(models.Model):
 def upload_to_images(instance, filename):
     ext = filename.split('.')[-1]
     unique_name = f"{uuid.uuid4()}.{ext}"
-    return f'uploads/{instance.form.kind}/{instance.form.user.name}/images/{unique_name}'
+    # User id, not the student's name: /media/ paths are public.
+    return f'uploads/{instance.form.kind}/{instance.form.user.id}/images/{unique_name}'
 
 
 class ApplicationImage(models.Model):
