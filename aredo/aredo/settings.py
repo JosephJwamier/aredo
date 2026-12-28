@@ -158,12 +158,28 @@ DATABASES = {
     }
 }
 
-# CACHING - Local Memory
-CACHES = {
-    'default': {
-        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+# CACHING
+# The login/register limits keep their counters in this cache, so in
+# production it must be shared by every gunicorn worker. A per-process
+# LocMemCache splits the count across workers and the limit never triggers.
+REDIS_URL = os.environ.get('REDIS_URL', '').strip()
+if REDIS_URL:
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.redis.RedisCache',
+            'LOCATION': REDIS_URL,
+            'KEY_PREFIX': 'aredo',
+            # Fail fast: a stuck Redis must not hold requests (throttles fail open)
+            'OPTIONS': {'socket_connect_timeout': 1, 'socket_timeout': 1},
+        }
     }
-}
+else:
+    # Development only: one process, so local memory is enough
+    CACHES = {
+        'default': {
+            'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        }
+    }
 
 # Session Storage in Database
 SESSION_ENGINE = 'django.contrib.sessions.backends.db'
@@ -204,9 +220,14 @@ REST_FRAMEWORK = {
         'rest_framework.filters.OrderingFilter',
     ],
     'DEFAULT_THROTTLE_CLASSES': [
-        'rest_framework.throttling.AnonRateThrottle',
-        'rest_framework.throttling.UserRateThrottle'
+        'aredoapp.throttling.AnonRateThrottle',
+        'aredoapp.throttling.UserRateThrottle',
     ],
+    # Trusted proxies in front of Django (production: nginx = 1). DRF then
+    # takes the client IP from the last X-Forwarded-For entry, the one nginx
+    # writes. Unset, DRF keys the limits on the whole header, which the client
+    # controls, so every made-up IP got a fresh limit.
+    'NUM_PROXIES': int(os.environ['NUM_PROXIES']) if os.environ.get('NUM_PROXIES') else None,
     'DEFAULT_THROTTLE_RATES': {
         'anon': '1000/hour',
         'user': '10000/hour',

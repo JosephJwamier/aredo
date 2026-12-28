@@ -16,7 +16,7 @@ from django_filters import rest_framework as filters
 
 import logging
 import uuid
-from rest_framework.throttling import ScopedRateThrottle
+from .throttling import ScopedRateThrottle
 from .validators import validate_image_upload, is_pdf_content
 from .serializers import *
 
