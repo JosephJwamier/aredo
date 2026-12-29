@@ -301,8 +301,9 @@ class FormKindSerializer(serializers.ModelSerializer):
             'date': obj.date,
         }
 
-        required_fields = [field for field, required in user_field_mapping.items() if required]
-        optional_fields = [field for field, required in user_field_mapping.items() if not required]
+        required_fields = [field for field, required in user_field_mapping.items()
+                           if required and field not in NEVER_REQUIRED]
+        optional_fields = [field for field in user_field_mapping if field not in required_fields]
 
         return {
             'required': required_fields,
@@ -334,7 +335,8 @@ class DynamicFormValidationMixin:
 
         # Get user-fillable field requirements (exclude system/status fields)
         user_field_requirements = self.get_user_field_requirements_from_kind(kind)
-        required_fields = [field for field, is_required in user_field_requirements.items() if is_required]
+        required_fields = [field for field, is_required in user_field_requirements.items()
+                           if is_required and field not in NEVER_REQUIRED]
 
         # NOTE: We no longer check for unrequired fields here
         # That's handled in to_internal_value() which silently filters them out
@@ -475,7 +477,8 @@ class DynamicFormValidationMixin:
     def get_required_fields_from_kind(self, kind):
         """Extract required field names from FormKind instance (user-fillable fields only)"""
         user_requirements = self.get_user_field_requirements_from_kind(kind)
-        return [field_name for field_name, is_required in user_requirements.items() if is_required]
+        return [field_name for field_name, is_required in user_requirements.items()
+                if is_required and field_name not in NEVER_REQUIRED]
 
     def map_kind_field_to_form_field(self, kind_field_name):
         """Map FormKind field names to ApplicationForm field names"""
@@ -581,6 +584,9 @@ class ApplicationFormSerializer(PdfUploadValidationMixin, DynamicFormValidationM
             status_fields = ['touch', 'submitted', 'approved', 'accepted', 'received', 'payoff', 'rejected']
             for field in status_fields:
                 data[field] = False
+            # Dropped, not refused: a form page opened before this rule still sends them
+            for field in FILLED_BY_STAFF:
+                data.pop(field, None)
 
         # Get the form kind from data or instance
         kind = None
@@ -717,17 +723,18 @@ class ApplicationFormPartialSerializer(PdfUploadValidationMixin, DynamicFormVali
             'user', 'date_applied', 'created_at', 'updated_at'
         ]
 
-    # Workflow fields only staff may change. Without this check a student could
+    # Fields only staff may change. Without this check a student could
     # PATCH their own application to approved/accepted/payoff=true.
-    STAFF_ONLY_STATUS_FIELDS = ('touch', 'submitted', 'approved', 'accepted', 'received', 'payoff', 'rejected')
+    STAFF_ONLY_FIELDS = ('touch', 'submitted', 'approved', 'accepted', 'received', 'payoff', 'rejected',
+                         *FILLED_BY_STAFF)
 
     def to_internal_value(self, data):
         """Override to filter out unrequired fields before validation"""
         if not self.is_admin_user():
-            forbidden = [f for f in self.STAFF_ONLY_STATUS_FIELDS if f in data]
+            forbidden = [f for f in self.STAFF_ONLY_FIELDS if f in data]
             if forbidden:
                 raise serializers.ValidationError(
-                    {f: "Only staff can change the application status." for f in forbidden}
+                    {f: "Only staff can change this field." for f in forbidden}
                 )
 
         # Get the form kind from instance (partial updates always have an instance)

@@ -895,32 +895,6 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                     'errors': {'form': ['Form is not editable']}
                 }, status=status.HTTP_403_FORBIDDEN)
 
-            # For partial updates, only validate provided fields
-            validation_errors = {}
-            for field, value in request.data.items():
-                if field in ['email', 'phone', 'fees', 'passport', 'university', 'date_applied']:
-                    field_errors = self.validate_request_data({field: value}, instance)
-                    if field_errors:
-                        validation_errors.update(field_errors)
-
-            file_errors = self.validate_file_uploads(request) if request.FILES.getlist('images') else []
-            metadata_errors = self.validate_image_metadata(request) if request.FILES.getlist('images') else []
-
-            all_errors = {}
-            if validation_errors:
-                all_errors.update(validation_errors)
-            if file_errors:
-                all_errors['file_errors'] = file_errors
-            if metadata_errors:
-                all_errors['metadata_errors'] = metadata_errors
-
-            if all_errors:
-                return Response({
-                    'success': False,
-                    'message': 'Validation failed. Please check the errors below.',
-                    'errors': all_errors
-                }, status=status.HTTP_400_BAD_REQUEST)
-
             # Use partial=True to enable partial updates
             serializer = self.get_serializer(
                 instance,

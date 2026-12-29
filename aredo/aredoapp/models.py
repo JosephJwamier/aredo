@@ -91,6 +91,12 @@ class University(models.Model):
         return f"{self.name} - {self.country.name}"
 
 
+# A service can ask for these, but nobody is made to fill them in.
+# The amounts are the team's to write, once it has looked at the application:
+FILLED_BY_STAFF = ('fees', 'kind_fees')
+NEVER_REQUIRED = FILLED_BY_STAFF + ('notes',)
+
+
 class FormKind(models.Model):
     """Model to define different types of application forms"""
 
@@ -256,12 +262,14 @@ class FormKind(models.Model):
     def get_required_fields_list(self):
         """Get list of required field names"""
         requirements = self.get_field_requirements_dict()
-        return [field_name for field_name, is_required in requirements.items() if is_required]
+        return [field_name for field_name, is_required in requirements.items()
+                if is_required and field_name not in NEVER_REQUIRED]
 
     def get_optional_fields_list(self):
         """Get list of optional field names"""
         requirements = self.get_field_requirements_dict()
-        return [field_name for field_name, is_required in requirements.items() if not is_required]
+        return [field_name for field_name, is_required in requirements.items()
+                if not is_required or field_name in NEVER_REQUIRED]
 
 
     @classmethod
@@ -332,7 +340,7 @@ class ApplicationForm(models.Model):
     full_name = models.CharField(max_length=255)
     email = models.EmailField()
     phone = models.CharField(max_length=255)
-    notes = models.CharField(max_length=500)
+    notes = models.CharField(max_length=500, blank=True)
 
     # Common optional fields
     department = models.CharField(max_length=255, blank=True)
@@ -598,7 +606,7 @@ class ApplicationForm(models.Model):
         }
 
         for field_name, is_required in field_mappings.items():
-            if is_required:
+            if is_required and field_name not in NEVER_REQUIRED:
                 required_fields.append(field_name)
 
         return required_fields
@@ -664,7 +672,7 @@ class ApplicationForm(models.Model):
         """Override save to run validation"""
         # These columns are required by default, but a service that does not ask
         # for one never receives it. clean() still checks what the service requires.
-        not_asked = [f for f in ('full_name', 'email', 'phone', 'notes') if not getattr(self.kind, f)]
+        not_asked = [f for f in ('full_name', 'email', 'phone') if not getattr(self.kind, f)]
         self.full_clean(exclude=not_asked)
         super().save(*args, **kwargs)
 

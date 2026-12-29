@@ -20,6 +20,8 @@ TEXT_FIELDS = [
     'govern', 'by', 'pages', 'magazine', 'mushref', 'univerFees', 'kind_fees', 'university',
 ]
 TICK_BOXES = ['publishResearch', 'stilal', 'international']
+FILLED_BY_STAFF = ['fees', 'kind_fees']
+NEVER_REQUIRED = FILLED_BY_STAFF + ['notes']
 SET_BY_THE_SYSTEM = ['date', 'date_applied']
 STAGES = ['touch', 'submitted', 'approved', 'accepted', 'received', 'payoff']
 
@@ -77,7 +79,7 @@ class SubmitApplicationTests(ApplicationTestCase):
                 self.assertAccepted(self.submit(kind, govern=value))
 
     def test_a_missing_field_is_named(self):
-        for switch in TEXT_FIELDS + ['pdf']:
+        for switch in [f for f in TEXT_FIELDS if f not in NEVER_REQUIRED] + ['pdf']:
             with self.subTest(switch=switch):
                 kind = self.make_kind('full_name', switch)
                 data = self.form_for(kind)
@@ -85,6 +87,66 @@ class SubmitApplicationTests(ApplicationTestCase):
                 response = self.client.post('/api/forms/', data, format='multipart')
                 self.assertEqual(response.status_code, 400)
                 self.assertEqual(list(response.json()['errors']), [switch])
+
+    def test_a_student_sends_neither_fees_nor_notes(self):
+        for with_file in (False, True):
+            with self.subTest(with_file=with_file):
+                kind = self.make_kind('full_name', *NEVER_REQUIRED, *(['pdf'] if with_file else []))
+                data = self.form_for(kind)
+                for field in NEVER_REQUIRED:
+                    del data[field]
+                response = self.client.post('/api/forms/', data, format='multipart')
+                self.assertAccepted(response)
+                self.assertEqual(response.json()['completion_percentage'], 100)
+                saved = ApplicationForm.objects.get(kind=kind)
+                self.assertEqual([saved.fees, saved.kind_fees, saved.notes], ['', '', ''])
+
+    def test_fees_from_a_student_are_ignored(self):
+        """A form page opened before the change still sends them; it must not fail either."""
+        kind = self.make_kind('full_name', *NEVER_REQUIRED)
+        self.assertAccepted(self.submit(kind, fees='1', kind_fees='1', notes='ملاحظة'))
+        saved = ApplicationForm.objects.get(kind=kind)
+        self.assertEqual([saved.fees, saved.kind_fees, saved.notes], ['', '', 'ملاحظة'])
+
+    def test_staff_fills_the_fees_and_the_student_cannot_change_them(self):
+        kind = self.make_kind('full_name', *NEVER_REQUIRED)
+        self.assertAccepted(self.submit(kind))
+        saved = ApplicationForm.objects.get(kind=kind)
+        url = f'/api/forms/{saved.pk}/'
+        self.client.force_authenticate(self.staff)
+        response = self.client.put(url, self.form_for(kind, fees='250000', kind_fees='50000'), format='multipart')
+        self.assertEqual(response.status_code, 200, response.json())
+        self.client.force_authenticate(self.student)
+        self.client.put(url, self.form_for(kind, fees='1', kind_fees='1', full_name='اسم مصحّح'), format='multipart')
+        self.assertEqual(self.client.patch(url, {'fees': '1'}, format='multipart').status_code, 400)
+        saved.refresh_from_db()
+        self.assertEqual([saved.fees, saved.kind_fees, saved.full_name], ['250000', '50000', 'اسم مصحّح'])
+
+    def test_staff_saves_without_knowing_the_fees_yet(self):
+        kind = self.make_kind('full_name', 'touch', *NEVER_REQUIRED)
+        self.client.force_authenticate(self.staff)
+        data = {'kind': str(kind.pk), 'full_name': 'طالب اتصل بنا', 'touch': 'true'}
+        self.assertAccepted(self.client.post('/api/forms/', data, format='multipart'))
+        url = f'/api/forms/{ApplicationForm.objects.get(kind=kind).pk}/'
+        self.assertEqual(self.client.put(url, data, format='multipart').status_code, 200)
+
+    def test_partial_update_checks_the_value(self):
+        kind = self.make_kind('full_name', 'email')
+        self.assertAccepted(self.submit(kind))
+        saved = ApplicationForm.objects.get(kind=kind)
+        for email, status in (('new@example.com', 200), ('not an email', 400)):
+            with self.subTest(email=email):
+                response = self.client.patch(f'/api/forms/{saved.pk}/', {'email': email}, format='multipart')
+                self.assertEqual(response.status_code, status, response.content)
+        saved.refresh_from_db()
+        self.assertEqual(saved.email, 'new@example.com')
+
+    def test_service_says_what_it_requires(self):
+        kind = self.make_kind('full_name', 'passport', *NEVER_REQUIRED)
+        self.assertEqual(kind.get_required_fields_list(), ['full_name', 'passport'])
+        listed = self.client.get(f'/api/form-kinds/{kind.pk}/').json()['data']['field_requirements']
+        self.assertEqual(listed['required'], ['full_name', 'passport'])
+        self.assertTrue(set(NEVER_REQUIRED) <= set(listed['optional']))
 
     def test_ticked_box_is_saved(self):
         kind = self.make_kind('stilal')
