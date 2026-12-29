@@ -1167,12 +1167,15 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
         try:
             instance = self.get_object()
 
-            # Check if application can be deleted
-            if instance.submitted and not request.user.is_staff:
+            # A student may delete only an application nobody has started on:
+            # the same is_editable rule as update(). It used to check `submitted`
+            # alone, so an approved, accepted or received application could
+            # still be deleted by its owner.
+            if not request.user.is_staff and not instance.is_editable:
                 return Response({
                     'success': False,
-                    'message': 'Cannot delete submitted applications',
-                    'errors': {'permission': ['Submitted applications cannot be deleted']}
+                    'message': 'This application is already being processed and can no longer be deleted.',
+                    'errors': {'permission': ['Application is not editable']}
                 }, status=status.HTTP_403_FORBIDDEN)
 
             with transaction.atomic():
@@ -1631,7 +1634,7 @@ class NewsTypeViewSet(viewsets.ModelViewSet):
     """ViewSet for managing news types/categories"""
     queryset = NewsType.objects.all()
     serializer_class = NewsTypeSerializer
-    permission_classes = [IsSuperUserPermission,IsStaffUser]  # Default for non-GET methods
+    permission_classes = [IsStaffUser]  # Default for non-GET methods; see get_permissions
     filter_backends = [DjangoFilterBackend, SearchFilter, OrderingFilter]
     search_fields = ['name', 'description']
     ordering_fields = ['name', 'created_at']
@@ -1643,8 +1646,12 @@ class NewsTypeViewSet(viewsets.ModelViewSet):
         """
         if self.request.method == 'GET':
             permission_classes = [AllowAny]
+        elif self.action == 'destroy':
+            # Deleting a category deletes every news item in it (CASCADE): superusers only
+            permission_classes = [IsSuperUserPermission]
         else:
-            permission_classes = [IsSuperUserPermission,IsStaffUser]
+            # Any staff member adds and edits categories, as with news and universities
+            permission_classes = [IsStaffUser]
 
         return [permission() for permission in permission_classes]
 
