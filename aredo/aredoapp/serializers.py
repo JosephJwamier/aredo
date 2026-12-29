@@ -327,10 +327,6 @@ class DynamicFormValidationMixin:
             else:
                 raise serializers.ValidationError("Form kind is required")
 
-        # Check if form kind is active
-        if not kind.is_active:
-            raise serializers.ValidationError("This form type is currently not available.")
-
         errors = {}
 
         # Get user-fillable field requirements (exclude system/status fields)
@@ -786,9 +782,6 @@ class ApplicationFormPartialSerializer(PdfUploadValidationMixin, DynamicFormVali
             # For draft saves, only check for unrequired fields and basic validation
             kind = attrs.get('kind') or (self.instance.kind if self.instance else None)
             if kind:
-                if not kind.is_active:
-                    raise serializers.ValidationError("This form type is currently not available.")
-
                 # Still check for unrequired fields even in draft mode
                 all_field_requirements = self.get_all_field_requirements_from_kind(kind)
                 allowed_form_fields = list(all_field_requirements.keys())

@@ -1,13 +1,17 @@
-"""Submitting applications, for every combination a service can switch on.
+"""Student applications: sending one, moving it on, and never losing it.
 
 The site sends multipart forms, and leaves out what the student did not touch.
 Django parses such a form differently with and without a file (read-only versus
 editable data), so every case here is sent the way the browser sends it.
 """
+from io import BytesIO
+
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
+from PIL import Image
 from rest_framework.test import APITestCase
 
-from .models import ApplicationForm, Country, FormKind, University, Users
+from .models import ApplicationForm, ApplicationImage, Country, FormKind, University, Users
 
 # Every switch a staff member can turn on for a service, except the workflow stages
 TEXT_FIELDS = [
@@ -20,7 +24,7 @@ SET_BY_THE_SYSTEM = ['date', 'date_applied']
 STAGES = ['touch', 'submitted', 'approved', 'accepted', 'received', 'payoff']
 
 
-class SubmitApplicationTests(APITestCase):
+class ApplicationTestCase(APITestCase):
     @classmethod
     def setUpTestData(cls):
         cls.student = Users.objects.create_user(phone_number='07700000001', name='طالب', password='pass-for-tests')
@@ -54,6 +58,8 @@ class SubmitApplicationTests(APITestCase):
     def assertAccepted(self, response):
         self.assertEqual(response.status_code, 201, response.json())
 
+
+class SubmitApplicationTests(ApplicationTestCase):
     def test_each_switch_alone(self):
         for switch in TEXT_FIELDS + TICK_BOXES + SET_BY_THE_SYSTEM + STAGES + ['pdf']:
             with self.subTest(switch=switch):
@@ -102,3 +108,155 @@ class SubmitApplicationTests(APITestCase):
         self.assertEqual(response.status_code, 200, response.json())
         saved.refresh_from_db()
         self.assertTrue(saved.touch)
+
+
+class SwitchedOffServiceTests(ApplicationTestCase):
+    """A service that is switched off takes no new applications, but the ones it has go on."""
+
+    def setUp(self):
+        super().setUp()
+        self.kind = self.make_kind('full_name', 'notes', 'touch')
+        self.assertAccepted(self.submit(self.kind))
+        self.saved = ApplicationForm.objects.get(kind=self.kind)
+        self.url = f'/api/forms/{self.saved.pk}/'
+        self.switch_off(self.kind)
+
+    def switch_off(self, kind):
+        self.client.force_authenticate(self.staff)
+        response = self.client.patch(f'/api/form-kinds/{kind.pk}/', {'is_active': 'false'}, format='multipart')
+        self.assertEqual(response.status_code, 200, response.json())
+        kind.refresh_from_db()
+        self.assertFalse(kind.is_active)
+
+    def test_staff_still_moves_the_stage(self):
+        for method in (self.client.put, self.client.patch):
+            with self.subTest(method=method.__name__):
+                ApplicationForm.objects.filter(pk=self.saved.pk).update(touch=False)
+                response = method(self.url, self.form_for(self.kind, touch='true'), format='multipart')
+                self.assertEqual(response.status_code, 200, response.json())
+                self.saved.refresh_from_db()
+                self.assertTrue(self.saved.touch)
+
+    def test_student_still_corrects_their_application(self):
+        self.client.force_authenticate(self.student)
+        response = self.client.put(self.url, self.form_for(self.kind, notes='تصحيح'), format='multipart')
+        self.assertEqual(response.status_code, 200, response.json())
+        self.saved.refresh_from_db()
+        self.assertEqual(self.saved.notes, 'تصحيح')
+
+    def test_new_applications_are_refused(self):
+        for who in (self.student, self.staff):
+            with self.subTest(who=who.name):
+                self.client.force_authenticate(who)
+                response = self.submit(self.kind)
+                self.assertEqual(response.status_code, 400)
+                self.assertEqual(list(response.json()['errors']), ['kind'])
+        self.assertEqual(ApplicationForm.objects.count(), 1)
+
+    def test_an_application_cannot_be_moved_into_it(self):
+        open_kind = self.make_kind('full_name', 'notes')
+        self.assertAccepted(self.submit(open_kind))
+        other = ApplicationForm.objects.get(kind=open_kind)
+        response = self.client.put(f'/api/forms/{other.pk}/', self.form_for(self.kind), format='multipart')
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(list(response.json()['errors']), ['kind'])
+
+    def test_staff_can_list_its_applications(self):
+        response = self.client.get('/api/forms/', {'kind': str(self.kind.pk)})
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual(response.json()['data']['count'], 1)
+
+
+class DeleteProtectionTests(ApplicationTestCase):
+    """Deleting a service, university or country never takes student applications with it."""
+
+    def setUp(self):
+        super().setUp()
+        self.kind = self.make_kind('full_name', 'university')
+        self.assertAccepted(self.submit(self.kind))
+        self.client.force_authenticate(self.staff)
+
+    def assertRefused(self, url):
+        response = self.client.delete(url)
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertIn('لا يمكن حذف', response.json()['message'])  # the dashboard shows this text
+        self.assertIn('(العدد: 1)', response.json()['message'])
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(ApplicationForm.objects.count(), 1)
+
+    def assertDeleted(self, url):
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 404)
+
+    def test_in_use_is_refused(self):
+        self.assertRefused(f'/api/form-kinds/{self.kind.pk}/')
+        self.assertRefused(f'/api/universities/{self.university.pk}/')
+        self.assertRefused(f'/api/countries/{self.university.country_id}/')
+
+    def test_a_country_keeps_its_universities_even_without_applications(self):
+        ApplicationForm.objects.all().delete()
+        response = self.client.delete(f'/api/countries/{self.university.country_id}/')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertTrue(University.objects.filter(pk=self.university.pk).exists())
+
+    def test_unused_is_deleted(self):
+        country = Country.objects.create(name='تركيا', code='TR')
+        university = University.objects.create(name='أخرى', country=country, university_type='public')
+        self.assertDeleted(f'/api/universities/{university.pk}/')
+        self.assertDeleted(f'/api/countries/{country.pk}/')
+        self.assertDeleted(f'/api/form-kinds/{self.make_kind("full_name").pk}/')
+
+    def test_deletable_again_once_the_applications_are_gone(self):
+        application = ApplicationForm.objects.get()
+        self.assertEqual(self.client.delete(f'/api/forms/{application.pk}/').status_code, 200)
+        self.assertDeleted(f'/api/universities/{self.university.pk}/')
+        self.assertDeleted(f'/api/form-kinds/{self.kind.pk}/')
+
+
+class LoginAndUploadTests(ApplicationTestCase):
+    """What a library update is most likely to break: tokens and uploaded files."""
+
+    def setUp(self):
+        cache.clear()  # the login limit counts across tests
+
+    def sign_in(self):
+        return self.client.post('/api/login/', {'phone_number': '07700000001', 'password': 'pass-for-tests'})
+
+    def test_sign_in_refresh_and_sign_out(self):
+        tokens = self.sign_in()
+        self.assertEqual(tokens.status_code, 200, tokens.content)
+        access, refresh = tokens.json()['access'], tokens.json()['refresh']
+
+        self.assertEqual(self.client.get('/api/forms/').status_code, 401)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access}')
+        self.assertEqual(self.client.get('/api/forms/').status_code, 200)
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {access[:-4]}AAAA')
+        self.assertEqual(self.client.get('/api/forms/').status_code, 401)
+        self.client.credentials()
+
+        self.assertEqual(self.client.post('/api/token/refresh/', {'refresh': refresh}).status_code, 200)
+        self.assertEqual(self.client.post('/api/logout/', {'refresh': refresh}).status_code, 200)
+        self.assertEqual(self.client.post('/api/token/refresh/', {'refresh': refresh}).status_code, 401)
+
+    def test_large_pdf_is_accepted_and_too_large_is_not(self):
+        self.client.force_authenticate(self.student)
+        kind = self.make_kind('full_name', 'pdf')
+        for megabytes, status in ((9, 201), (11, 400)):
+            with self.subTest(megabytes=megabytes):
+                pdf = SimpleUploadedFile('a.pdf', b'%PDF-1.4\n' + b'0' * megabytes * 1024 * 1024, 'application/pdf')
+                self.assertEqual(self.submit(kind, pdf=pdf).status_code, status)
+
+    def test_images_are_read_and_fakes_refused(self):
+        self.client.force_authenticate(self.student)
+        kind = self.make_kind('full_name')
+        for fmt in ('JPEG', 'PNG', 'WEBP', 'GIF'):
+            with self.subTest(format=fmt):
+                raw = BytesIO()
+                Image.new('RGB', (200, 150), 'navy').save(raw, fmt)
+                image = SimpleUploadedFile(f'a.{fmt.lower()}', raw.getvalue(), f'image/{fmt.lower()}')
+                self.assertAccepted(self.submit(kind, images=image))
+                saved = ApplicationImage.objects.first()
+                self.assertEqual((saved.width, saved.height), (200, 150))
+        fake = SimpleUploadedFile('a.png', b'<html>', 'image/png')
+        self.submit(kind, images=fake)
+        self.assertEqual(ApplicationImage.objects.count(), 4)

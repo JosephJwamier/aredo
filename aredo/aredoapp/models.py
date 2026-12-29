@@ -59,7 +59,9 @@ class University(models.Model):
     ]
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=255)
-    country = models.ForeignKey(Country, on_delete=models.CASCADE, related_name='universities')
+    # PROTECT here and on ApplicationForm: deleting a country, university or service used
+    # to delete every student application under it, with no way back.
+    country = models.ForeignKey(Country, on_delete=models.PROTECT, related_name='universities')
 
     def university_pdf_upload_to(instance, filename):
         """Construct upload path for university PDFs"""
@@ -309,7 +311,7 @@ class ApplicationForm(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     kind = models.ForeignKey(
         FormKind,
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name='applications',
         help_text="Type of application form"
     )
@@ -320,7 +322,7 @@ class ApplicationForm(models.Model):
     )
     university = models.ForeignKey(
         'University',
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name='forms',
         null=True,
         blank=True
@@ -520,8 +522,12 @@ class ApplicationForm(models.Model):
 
     def _basic_form_validation(self):
         """Basic validation when serializer validation is not available"""
+        # Switched off means no new applications. The ones already in the service
+        # still have to be finished, so saving those is allowed.
         if not self.kind.is_active:
-            raise ValidationError("This form type is currently not available")
+            saved_kind = ApplicationForm.objects.filter(pk=self.pk).values_list('kind_id', flat=True).first()
+            if saved_kind != self.kind_id:
+                raise ValidationError({'kind': 'هذه الخدمة متوقفة حالياً ولا تستقبل طلبات جديدة.'})
 
         # Get required fields from the form kind
         required_fields = self.get_required_fields_from_kind()

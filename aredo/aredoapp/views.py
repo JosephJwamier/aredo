@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.utils.text import slugify
 from django.core.files.storage import default_storage
 from django.db import transaction
+from django.db.models import ProtectedError
 from rest_framework.exceptions import NotFound, ValidationError
 from django.http import Http404
 from django_filters.rest_framework import DjangoFilterBackend
@@ -200,8 +201,17 @@ class LogoutView(APIView):
 class CustomErrorMixin:
     """Mixin to handle custom error responses"""
 
+    # Shown by the dashboard when a delete is refused because other records use this one
+    delete_blocked_message = 'لا يمكن حذف هذا السجل لأنه مستخدم (العدد: {count}).'
+
     def handle_exception(self, exc):
         """Override to return custom error format"""
+        if isinstance(exc, ProtectedError):
+            return Response({
+                'success': False,
+                'message': self.delete_blocked_message.format(count=len(exc.protected_objects)),
+            }, status=status.HTTP_409_CONFLICT)
+
         if isinstance(exc, Http404) or isinstance(exc, NotFound):
             custom_response = {
                 "success": False,
@@ -283,6 +293,8 @@ class CountryListCreateView(CustomErrorMixin, generics.ListCreateAPIView):
 class CountryRetrieveUpdateDestroyView(CustomErrorMixin, generics.RetrieveUpdateDestroyAPIView):
     queryset = Country.objects.all()
     serializer_class = CountrySerializer
+    delete_blocked_message = ('لا يمكن حذف هذه الدولة لأن فيها جامعات (العدد: {count}). '
+                              'انقل جامعاتها إلى دولة أخرى أو احذفها أولاً.')
 
     def get_permissions(self):
         """Allow anyone to retrieve, only staff can update/delete"""
@@ -349,6 +361,7 @@ class UniversityFilter(filters.FilterSet):
 class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
     queryset = University.objects.select_related('country')
     serializer_class = UniversitySerializer
+    delete_blocked_message = 'لا يمكن حذف هذه الجامعة لأن عليها طلبات من الطلاب (العدد: {count}).'
     pagination_class = CustomPageNumberPagination
     parser_classes = [MultiPartParser, FormParser]
     filter_backends = [filters.DjangoFilterBackend, SearchFilter, OrderingFilter]
@@ -546,6 +559,8 @@ class UniversityViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                 "data": None
             }
             return Response(custom_response, status=status.HTTP_200_OK)
+        except ProtectedError:
+            raise  # answered by CustomErrorMixin
         except Exception as e:
             return error_response('Failed to delete university', e)
 
@@ -558,6 +573,8 @@ class MyTokenObtainPairView(TokenObtainPairView):
 # Form Kind Management Views
 class FormKindViewSet(CustomErrorMixin, viewsets.ModelViewSet):
     """CRUD operations for Form Kinds - Admin only for modifications"""
+    delete_blocked_message = ('لا يمكن حذف هذه الخدمة لأن عليها طلبات من الطلاب (العدد: {count}). '
+                              'ألغِ تفعيلها بدلاً من ذلك، فلا تستقبل طلبات جديدة وتبقى طلباتها محفوظة.')
     queryset = FormKind.objects.all()
     serializer_class = FormKindSerializer
     pagination_class = CustomPageNumberPagination
