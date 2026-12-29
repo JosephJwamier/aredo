@@ -393,6 +393,10 @@ class ApplicationForm(models.Model):
     submitted = models.BooleanField(default=False)
     approved = models.BooleanField(default=False)
     accepted = models.BooleanField(default=False)
+    # The application was turned down. Unlike the stages above, no service has to
+    # switch it on, and the earlier flags stay as they were: they say how far it got.
+    # db_default: the previous version of this code can still save applications.
+    rejected = models.BooleanField(default=False, db_default=False)
 
     # Timestamps
     date_applied = models.DateTimeField(auto_now_add=True)
@@ -485,7 +489,9 @@ class ApplicationForm(models.Model):
     @property
     def status_display(self):
         """Return human-readable status"""
-        if self.received:
+        if self.rejected:
+            return "Rejected"
+        elif self.received:
             return "Received"
         elif self.accepted:
             return "Accepted"
@@ -501,7 +507,7 @@ class ApplicationForm(models.Model):
     @property
     def is_editable(self):
         """Check if form can still be edited"""
-        return not (self.submitted or self.approved or self.accepted or self.received)
+        return not (self.submitted or self.approved or self.accepted or self.received or self.rejected)
 
 
 

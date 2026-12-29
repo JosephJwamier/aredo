@@ -213,6 +213,81 @@ class DeleteProtectionTests(ApplicationTestCase):
         self.assertDeleted(f'/api/form-kinds/{self.kind.pk}/')
 
 
+class RejectedApplicationTests(ApplicationTestCase):
+    """«مرفوض» works in every service, without switching anything on for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.kind = self.make_kind('full_name', 'notes', 'touch')
+        self.assertAccepted(self.submit(self.kind))
+        self.saved = ApplicationForm.objects.get()
+        self.url = f'/api/forms/{self.saved.pk}/'
+
+    def staff_saves(self, **changes):
+        self.client.force_authenticate(self.staff)
+        response = self.client.put(self.url, self.form_for(self.kind, **changes), format='multipart')
+        self.assertEqual(response.status_code, 200, response.json())
+        self.saved.refresh_from_db()
+        return response.json()['data']
+
+    def test_staff_rejects_and_takes_it_back(self):
+        data = self.staff_saves(touch='true', rejected='true')
+        self.assertTrue(data['rejected'])
+        self.assertEqual(data['status_display'], 'Rejected')
+        self.assertTrue(self.saved.touch)  # how far it got is kept
+        self.assertFalse(self.staff_saves(touch='true', rejected='false')['rejected'])
+        self.assertEqual(self.saved.status_display, 'In Progress')
+
+    def test_saving_without_the_field_keeps_it(self):
+        """A dashboard tab opened before this field existed does not send it."""
+        self.staff_saves(rejected='true')
+        self.staff_saves(notes='ملاحظة')
+        self.assertTrue(self.saved.rejected)
+
+    def test_a_student_never_sets_it(self):
+        for with_file in (False, True):
+            with self.subTest(with_file=with_file):
+                kind = self.make_kind('full_name', *(['pdf'] if with_file else []))
+                self.assertAccepted(self.submit(kind, rejected='true'))
+                self.assertFalse(ApplicationForm.objects.get(kind=kind).rejected)
+        self.assertEqual(self.client.patch(self.url, {'rejected': 'true'}, format='multipart').status_code, 400)
+        self.saved.refresh_from_db()
+        self.assertFalse(self.saved.rejected)
+
+    def test_a_student_sees_it_but_cannot_change_or_delete_the_application(self):
+        self.staff_saves(rejected='true')
+        self.client.force_authenticate(self.student)
+        self.assertTrue(self.client.get(self.url).json()['data']['rejected'])
+        put = self.client.put(self.url, self.form_for(self.kind, rejected='false'), format='multipart')
+        self.assertEqual(put.status_code, 403)
+        self.assertEqual(self.client.delete(self.url).status_code, 403)
+        self.saved.refresh_from_db()
+        self.assertTrue(self.saved.rejected)
+        # and may apply to the same service again
+        self.assertAccepted(self.submit(self.kind))
+
+    def test_staff_can_list_only_the_rejected(self):
+        self.assertAccepted(self.submit(self.kind))
+        self.staff_saves(rejected='true')
+        found = self.client.get('/api/forms/', {'rejected': 'true'}).json()['data']
+        self.assertEqual([f['id'] for f in found['results']], [str(self.saved.pk)])
+        self.assertEqual(self.client.get('/api/forms/', {'rejected': 'false'}).json()['data']['count'], 1)
+
+    def test_dashboard_counts_each_application_once(self):
+        """Most services skip stages, so a later stage does not mean the earlier ones are on."""
+        ApplicationForm.objects.all().delete()
+        cases = {
+            'draft': {}, 'in_progress': {'touch': True}, 'submitted': {'submitted': True},
+            'approved': {'touch': True, 'approved': True}, 'accepted': {'touch': True, 'accepted': True},
+            'received': {'touch': True, 'received': True}, 'rejected': {'touch': True, 'approved': True, 'rejected': True},
+        }
+        for flags in cases.values():
+            ApplicationForm.objects.create(user=self.student, kind=self.kind, full_name='طالب', notes='نص', **flags)
+        self.client.force_authenticate(self.staff)
+        counts = self.client.get('/api/admin/dashboard/').json()['applications_by_status']
+        self.assertEqual(counts, {stage: 1 for stage in cases})
+
+
 class LoginAndUploadTests(ApplicationTestCase):
     """What a library update is most likely to break: tokens and uploaded files."""
 

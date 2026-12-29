@@ -730,6 +730,7 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
         'received': ['exact'],
         'payoff': ['exact'],
         'touch': ['exact'],
+        'rejected': ['exact'],
         'kind': ['exact'],
         'kind__name': ['exact', 'icontains'],
         'university': ['exact'],
@@ -1043,6 +1044,12 @@ class ApplicantViewSet(CustomErrorMixin, viewsets.ModelViewSet):
                 'touch',
                 openapi.IN_QUERY,
                 description="Filter by touch status (true/false)",
+                type=openapi.TYPE_BOOLEAN
+            ),
+            openapi.Parameter(
+                'rejected',
+                openapi.IN_QUERY,
+                description="Filter by rejected status (true/false)",
                 type=openapi.TYPE_BOOLEAN
             ),
 
@@ -1583,14 +1590,16 @@ class AdminDashboardView(APIView):
         total_applications = ApplicationForm.objects.count()
 
         # Applications by status
-        status_counts = {
-            'draft': ApplicationForm.objects.filter(touch=False, submitted=False).count(),
-            'in_progress': ApplicationForm.objects.filter(touch=True, submitted=False).count(),
-            'submitted': ApplicationForm.objects.filter(submitted=True, approved=False).count(),
-            'approved': ApplicationForm.objects.filter(approved=True, accepted=False).count(),
-            'accepted': ApplicationForm.objects.filter(accepted=True, received=False).count(),
-            'received': ApplicationForm.objects.filter(received=True).count(),
-        }
+        # Each application is counted once, in the stage status_display gives it: the
+        # furthest flag that is on. Services skip stages, so "approved" does not
+        # mean "submitted" is on too.
+        status_counts = {}
+        remaining = ApplicationForm.objects.all()
+        for stage, flag in (('rejected', 'rejected'), ('received', 'received'), ('accepted', 'accepted'),
+                            ('approved', 'approved'), ('submitted', 'submitted'), ('in_progress', 'touch')):
+            status_counts[stage] = remaining.filter(**{flag: True}).count()
+            remaining = remaining.filter(**{flag: False})
+        status_counts['draft'] = remaining.count()
 
         # Applications by kind
         kind_counts = {}

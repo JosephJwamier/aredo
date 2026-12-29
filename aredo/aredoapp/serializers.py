@@ -410,6 +410,8 @@ class DynamicFormValidationMixin:
             'accepted': kind.accepted if self.is_admin_user() else False,
             'received': kind.received if self.is_admin_user() else False,
             'payoff': kind.payoff if self.is_admin_user() else False,
+            # Listed so staff can set it in every service, never required
+            'rejected': False,
             # Filled in by the system when the application is saved, so nobody can
             # send them; demanding them made the service impossible to submit.
             'date': False,
@@ -460,6 +462,7 @@ class DynamicFormValidationMixin:
             'accepted': kind.accepted,
             'received': kind.received,
             'payoff': kind.payoff,
+            'rejected': False,
             'date_applied': kind.date_applied,
             'date': kind.date,
         }
@@ -572,7 +575,7 @@ class ApplicationFormSerializer(PdfUploadValidationMixin, DynamicFormValidationM
 
         # Force status fields to False for non-admin users
         if not self.is_admin_user():
-            status_fields = ['touch', 'submitted', 'approved', 'accepted', 'received', 'payoff']
+            status_fields = ['touch', 'submitted', 'approved', 'accepted', 'received', 'payoff', 'rejected']
             for field in status_fields:
                 data[field] = False
 
@@ -713,7 +716,7 @@ class ApplicationFormPartialSerializer(PdfUploadValidationMixin, DynamicFormVali
 
     # Workflow fields only staff may change. Without this check a student could
     # PATCH their own application to approved/accepted/payoff=true.
-    STAFF_ONLY_STATUS_FIELDS = ('touch', 'submitted', 'approved', 'accepted', 'received', 'payoff')
+    STAFF_ONLY_STATUS_FIELDS = ('touch', 'submitted', 'approved', 'accepted', 'received', 'payoff', 'rejected')
 
     def to_internal_value(self, data):
         """Override to filter out unrequired fields before validation"""
