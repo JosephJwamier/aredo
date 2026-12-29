@@ -6,7 +6,7 @@ from .models import Users
 from django.utils import timezone
 import re
 from .validators import (
-    validate_pdf_upload, normalize_iraqi_phone, is_valid_iraqi_mobile,
+    validate_image_upload, validate_pdf_upload, normalize_iraqi_phone, is_valid_iraqi_mobile,
 )
 
 
@@ -201,6 +201,9 @@ class NewsImageSerializer(serializers.ModelSerializer):
         fields = ['id', 'news', 'image', 'image_url', 'title',
                   'caption', 'order', 'is_active', 'uploaded_at', 'file_size_human']
         read_only_fields = ['uploaded_at', 'file_size_human']
+
+    def validate_image(self, value):
+        return validate_image_upload(value)
 
     def get_image_url(self, obj):
         """Get full URL for image"""

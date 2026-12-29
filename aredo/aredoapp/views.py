@@ -2182,7 +2182,7 @@ class NewsImageViewSet(viewsets.ModelViewSet):
     """ViewSet for managing news images separately"""
     queryset = NewsImage.objects.all()
     serializer_class = NewsImageSerializer
-    permission_classes = [IsSuperUserPermission]
+    permission_classes = [IsStaffUser]  # whoever may write the news may add its photos
     parser_classes = [MultiPartParser, FormParser]
     filter_backends = [DjangoFilterBackend, OrderingFilter]
     filterset_fields = ['news', 'is_active']

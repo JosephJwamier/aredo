@@ -11,7 +11,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 from rest_framework.test import APITestCase
 
-from .models import ApplicationForm, ApplicationImage, Country, FormKind, University, Users
+from .models import ApplicationForm, ApplicationImage, Country, FormKind, News, NewsImage, NewsType, University, Users
 
 # Every switch a staff member can turn on for a service, except the workflow stages
 TEXT_FIELDS = [
@@ -286,6 +286,78 @@ class RejectedApplicationTests(ApplicationTestCase):
         self.client.force_authenticate(self.staff)
         counts = self.client.get('/api/admin/dashboard/').json()['applications_by_status']
         self.assertEqual(counts, {stage: 1 for stage in cases})
+
+
+class StaffNewsTests(ApplicationTestCase):
+    """What a staff member does in the news screens. No superuser exists on the real site."""
+
+    def setUp(self):
+        self.client.force_authenticate(self.staff)
+        self.category = NewsType.objects.create(name='أخبار الجامعات', color='#3B82F6')
+        self.news = News.objects.create(title='خبر', content='نص', news_type=self.category)
+
+    def photo(self, name='صورة.jpg', size=(200, 150)):
+        data = BytesIO()
+        Image.new('RGB', size).save(data, 'JPEG')
+        return SimpleUploadedFile(name, data.getvalue(), content_type='image/jpeg')
+
+    def add_photo(self, **changes):
+        return self.client.post('/api/news-images/', {'news': str(self.news.pk), 'image': self.photo(), **changes},
+                                format='multipart')
+
+    def test_photo_is_added_edited_and_deleted(self):
+        response = self.add_photo(title='قبل')
+        self.assertEqual(response.status_code, 201, response.content)
+        url = f"/api/news-images/{response.json()['id']}/"
+        self.assertEqual(self.client.patch(url, {'title': 'بعد'}, format='multipart').status_code, 200)
+        self.assertEqual(self.client.get(f'/api/news/{self.news.pk}/').json()['data']['images'][0]['title'], 'بعد')
+        photo = NewsImage.objects.get()
+        self.assertEqual(self.client.delete(url).status_code, 200)
+        self.assertFalse(photo.image.storage.exists(photo.image.name))
+
+    def test_a_file_that_is_not_a_photo_is_refused(self):
+        page = SimpleUploadedFile('a.jpg', b'<html>', content_type='image/jpeg')
+        self.assertEqual(self.add_photo(image=page).status_code, 400)
+
+    def test_students_and_visitors_cannot_touch_photos(self):
+        self.assertEqual(self.add_photo().status_code, 201)
+        url = f'/api/news-images/{NewsImage.objects.get().pk}/'
+        for user, status in ((self.student, 403), (None, 401)):
+            with self.subTest(status=status):
+                self.client.force_authenticate(user)
+                self.assertEqual(self.add_photo().status_code, status)
+                self.assertEqual(self.client.delete(url).status_code, status)
+        self.assertEqual(NewsImage.objects.count(), 1)
+
+    def test_two_categories_may_share_a_colour(self):
+        response = self.client.post('/api/newstype/', {'name': 'منح دراسية', 'color': '#3B82F6'})
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()['slug'], 'منح-دراسية')
+
+    def test_category_slugs_never_collide(self):
+        for name in ('منح-دراسية', 'منح دراسية', '🎓', '🏫'):
+            with self.subTest(name=name):
+                response = self.client.post('/api/newstype/', {'name': name, 'color': '#3B82F6'})
+                self.assertEqual(response.status_code, 201, response.content)
+                self.assertTrue(response.json()['slug'])
+
+    def test_a_category_keeps_its_slug_when_edited(self):
+        before = self.category.slug
+        response = self.client.patch(f'/api/newstype/{self.category.pk}/', {'name': 'اسم جديد', 'color': '#000000'})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['slug'], before)
+
+    def test_a_repeated_category_name_is_explained(self):
+        response = self.client.post('/api/newstype/', {'name': self.category.name, 'color': '#000000'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()['name'], ['يوجد تصنيف بهذا الاسم.'])
+
+    def test_news_moves_to_another_category(self):
+        other = NewsType.objects.create(name='التبليغات', color='#EF4444')
+        response = self.client.patch(f'/api/news/{self.news.pk}/', {'news_type': str(other.pk)}, format='multipart')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.news.refresh_from_db()
+        self.assertEqual(self.news.news_type, other)
 
 
 class LoginAndUploadTests(ApplicationTestCase):

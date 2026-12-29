@@ -731,8 +731,8 @@ class ApplicationImage(models.Model):
 class NewsType(models.Model):
     """Model for categorizing news types"""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
-    name = models.CharField(max_length=100, unique=True)
-    slug = models.SlugField(max_length=100, unique=True, blank=True)
+    name = models.CharField(max_length=100, unique=True, error_messages={'unique': 'يوجد تصنيف بهذا الاسم.'})
+    slug = models.SlugField(max_length=100, unique=True, blank=True, allow_unicode=True)
     description = models.TextField(blank=True, null=True)
     color = models.CharField(max_length=7, default='#007bff', help_text='Hex color code for UI')
     is_active = models.BooleanField(default=True)
@@ -749,7 +749,12 @@ class NewsType(models.Model):
 
     def save(self, *args, **kwargs):
         if not self.slug:
-            self.slug = slugify(self.color)
+            # From the name. It used to be the colour, so a second category with the
+            # same colour (the form starts on one) could not be saved at all.
+            short_id = self.id.hex[:8]
+            self.slug = slugify(self.name, allow_unicode=True)[:90] or short_id
+            if NewsType.objects.filter(slug=self.slug).exists():
+                self.slug = f'{self.slug}-{short_id}'
         super().save(*args, **kwargs)
 
     @classmethod
