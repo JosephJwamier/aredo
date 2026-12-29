@@ -582,8 +582,7 @@ class ApplicationForm(models.Model):
             'accepted': self.kind.accepted,
             'received': self.kind.received,
             'payoff': self.kind.payoff,
-            'date_applied': self.kind.date_applied,
-            'date': self.kind.date,
+            # date and date_applied are left out: saving fills them in, nobody can send them
         }
 
         for field_name, is_required in field_mappings.items():
@@ -651,7 +650,10 @@ class ApplicationForm(models.Model):
 
     def save(self, *args, **kwargs):
         """Override save to run validation"""
-        self.full_clean()  # This will call clean() method
+        # These columns are required by default, but a service that does not ask
+        # for one never receives it. clean() still checks what the service requires.
+        not_asked = [f for f in ('full_name', 'email', 'phone', 'notes') if not getattr(self.kind, f)]
+        self.full_clean(exclude=not_asked)
         super().save(*args, **kwargs)
 
 

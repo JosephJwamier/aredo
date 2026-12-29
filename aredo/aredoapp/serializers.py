@@ -407,7 +407,6 @@ class DynamicFormValidationMixin:
             'international': kind.international,
             'univerFees': kind.univerFees,
             'kind_fees': kind.kind_fees,
-            'date': kind.date,
             # STATUS FIELDS - Only include if user is admin
             'touch': kind.touch if self.is_admin_user() else False,
             'submitted': kind.submitted if self.is_admin_user() else False,
@@ -415,7 +414,10 @@ class DynamicFormValidationMixin:
             'accepted': kind.accepted if self.is_admin_user() else False,
             'received': kind.received if self.is_admin_user() else False,
             'payoff': kind.payoff if self.is_admin_user() else False,
-            'date_applied': kind.date_applied ,
+            # Filled in by the system when the application is saved, so nobody can
+            # send them; demanding them made the service impossible to submit.
+            'date': False,
+            'date_applied': False,
         }
 
         return user_field_mappings
@@ -558,9 +560,20 @@ class ApplicationFormSerializer(PdfUploadValidationMixin, DynamicFormValidationM
             'user', 'date_applied', 'created_at', 'updated_at', 'status_display',
             'completion_percentage', 'is_editable', 'kind_display', 'kind_name','kind_description'
         ]
+        # The service decides what is required (validate below), not the column:
+        # a service with e.g. notes switched off never shows that field, so
+        # demanding it here made every application to it fail.
+        extra_kwargs = {
+            field: {'required': False, 'allow_blank': True}
+            for field in ('full_name', 'email', 'phone', 'notes')
+        }
 
     def to_internal_value(self, data):
         """Override to filter out unrequired fields before validation"""
+        # Work on our own copy: a form sent without a file arrives read-only, and
+        # writing the status fields into it crashed every service that asks for no file.
+        data = dict(data.items())
+
         # Force status fields to False for non-admin users
         if not self.is_admin_user():
             status_fields = ['touch', 'submitted', 'approved', 'accepted', 'received', 'payoff']
@@ -653,6 +666,10 @@ class ApplicationFormSerializer(PdfUploadValidationMixin, DynamicFormValidationM
             for field_name in required_fields:
                 mapped_field = self.map_kind_field_to_form_field(field_name)
 
+                # Browsers leave an unticked box out of the form: that means "no"
+                if isinstance(ApplicationForm._meta.get_field(mapped_field), models.BooleanField):
+                    continue
+
                 # Check if field exists in attrs or instance (for partial updates)
                 field_value = attrs.get(mapped_field)
                 if field_value is None and self.instance:
@@ -665,7 +682,7 @@ class ApplicationFormSerializer(PdfUploadValidationMixin, DynamicFormValidationM
             # Raise error if required fields are missing
             if missing_fields:
                 errors = {
-                    field: f"This field is required for {kind.name} applications"
+                    field: 'هذا الحقل مطلوب.'
                     for field in missing_fields
                 }
                 raise serializers.ValidationError(errors)
