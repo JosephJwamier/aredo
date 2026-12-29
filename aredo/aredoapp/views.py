@@ -331,6 +331,15 @@ class UniversityFilter(filters.FilterSet):
     country_id = filters.UUIDFilter(field_name='country__id', lookup_expr='exact')
     name = filters.CharFilter(field_name='name', lookup_expr='icontains')
     university_type = filters.CharFilter(field_name='university_type', lookup_expr='exact')
+    needs_review = filters.BooleanFilter(method='filter_needs_review')
+
+    def filter_needs_review(self, queryset, name, value):
+        """Descriptions written but not approved yet. Staff only; ignored for anyone else."""
+        user = getattr(self.request, 'user', None)
+        if not (user and user.is_authenticated and user.is_staff):
+            return queryset
+        drafts = Q(description_approved=False) & ~Q(description='')
+        return queryset.filter(drafts) if value else queryset.exclude(drafts)
 
     class Meta:
         model = University

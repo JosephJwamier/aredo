@@ -77,7 +77,10 @@ class University(models.Model):
         help_text="PDF document for this university (brochure, info, etc.)"
     )
     university_type = models.CharField(max_length=20, choices=UNIVERSITY_TYPES)
-
+    # Shown on the public university page once a staff member approves it. Until
+    # then only staff receive it from the API (UniversitySerializer).
+    description = models.TextField(blank=True, default='')
+    description_approved = models.BooleanField(default=False)
 
     class Meta:
         ordering = ['name']  # Add default ordering

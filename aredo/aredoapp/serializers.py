@@ -156,10 +156,25 @@ class UniversitySerializer(PdfUploadValidationMixin, serializers.ModelSerializer
     country = serializers.PrimaryKeyRelatedField(queryset=Country.objects.all())
     country_name = serializers.CharField(source='country.name', read_only=True)
     pdf = serializers.FileField(required=False, allow_null=True)
+    description = serializers.CharField(required=False, allow_blank=True, max_length=5000)
 
     class Meta:
         model = University
         fields = '__all__'
+
+    def validate_description(self, value):
+        # Browsers send CRLF line ends in form data; store plain newlines
+        return value.replace('\r\n', '\n').strip()
+
+    def to_representation(self, instance):
+        """Visitors get the description only after a staff member approved it."""
+        data = super().to_representation(instance)
+        user = getattr(self.context.get('request'), 'user', None)
+        if not (user and user.is_authenticated and user.is_staff):
+            if not instance.description_approved:
+                data['description'] = ''
+            data.pop('description_approved')
+        return data
 
 class NewsTypeSerializer(serializers.ModelSerializer):
     """Serializer for NewsType model"""
